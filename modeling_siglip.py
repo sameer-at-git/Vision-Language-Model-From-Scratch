@@ -2,20 +2,21 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 
+
 class SiglipVisionConfig:
     def __init__(
-            self,
-            hidden_size=768,
-            intermediate_size=3072,
-            num_hidden_layers=12,
-            num_attention_heads=12,
-            num_channels=3,
-            image_size=224,
-            patch_size=16,
-            layer_norm_eps=1e-6,
-            attention_dropout=0.0,
-            num_image_tokens: int = None,
-            **kwargs
+        self,
+        hidden_size=768,
+        intermediate_size=3072,
+        num_hidden_layers=12,
+        num_attention_heads=12,
+        num_channels=3,
+        image_size=224,
+        patch_size=16,
+        layer_norm_eps=1e-6,
+        attention_dropout=0.0,
+        num_image_tokens: int = None,
+        **kwargs,
     ):
         super.__init__()
 
@@ -23,14 +24,15 @@ class SiglipVisionConfig:
         self.intermediate_size = intermediate_size
         self.num_hidden_layers = num_hidden_layers
         self.num_attention_heads = num_attention_heads
-        self.num_channels= num_channels
+        self.num_channels = num_channels
         self.image_size = image_size
         self.patch_size = patch_size
         self.layer_norm_eps = layer_norm_eps
         self.num_image_tokens = num_image_tokens
 
+
 class SiglipVisionEmbeddings(nn.Module):
-    def __init__(self, config : SiglipVisionConfig):
+    def __init__(self, config: SiglipVisionConfig):
         super.__init__()
         self.config = config
         self.embed_dim = config.hidden_size
@@ -40,51 +42,88 @@ class SiglipVisionEmbeddings(nn.Module):
         self.patch_embedding = nn.Conv2d(
             in_channels=config.num_channels,
             out_channels=self.embed_dim,
-            kernel_Size = self.patch_size,
-            stride = self.patch_size,
+            kernel_Size=self.patch_size,
+            stride=self.patch_size,
             padding="valid",
         )
 
-        self.num_patches = (self.image_size//self.patch_size) ** 2
+        self.num_patches = (self.image_size // self.patch_size) ** 2
         self.num_positions = self.num_patches
-        self.postion_embeddings = nn.Embeddings(self.num_positions,self.embed_dim)
+        self.postion_embeddings = nn.Embeddings(self.num_positions, self.embed_dim)
         self.register_buffer(
             "position_ids",
-            torch.arange(self.num_positions).expand((1,-1)),
-            persistent = False
+            torch.arange(self.num_positions).expand((1, -1)),
+            persistent=False,
         )
-################Day-2 start form here
-    def forward(self,pixel_values: torch.FloatTensor) -> torch.Tensor:
-        pass
+
+    def forward(self, pixel_values: torch.FloatTensor) -> torch.Tensor:
+        _, _, height, width = pixel_values.shape
+        patch_embeds = self.patch_embedding(pixel_values)
+        embeddings = (
+            patch_embeds.flatten(2).transpose(1, 2)
+        ) + self.postion_embeddings(self.position_ids)
+        return embeddings
+
+
+class SiglipMLP(nn.Module):
+    def __init__(self, config):
+        super.__init__()
+        self.config = config
+        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        hidden_states = self.fc1(hidden_states)
+        hidden_states = torch.gelu(hidden_states, approximate="tanh")
+        hidden_states = self.fc2(hidden_states)
+        return hidden_states
+
+
+class SiglipEncoderLayer(nn.Module):
+    def __init__(self, config: SiglipVisionConfig):
+        super().__init__()
+        self.embed_dim = config.hidden_size
+        self.self_attn = SiglipAttention(config)
+        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.mlp = SiglipMLP(config)
+        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        residual = hidden_states
+        hidden_states = self.layer_norm1(hidden_states)
+        hidden_states, _ = self.self_attn(hidden_states, hidden_states, hidden_states)
+        hidden_states = residual + hidden_states
+        residual = hidden_states
+        hidden_states = self.layer_norm2(hidden_states)
+        hidden_states = self.mlp(hidden_states)
+        hidden_states = residual + hidden_states
+        return hidden_states
+
 
 class SiglipVisionTransformer(nn.Module):
-    def __init__(self,config: SiglipVisionConfig):
+    def __init__(self, config: SiglipVisionConfig):
         super().__init__()
         self.config = config
         embed_dim = config.hidden_size
 
         self.embeddings = SiglipVisionEmbeddings(config)
         self.encoder = SiglipEncoder(config)
-        self.post_layernorm = nn.LayerNorm(embed_dim, eps = config.layer_norm_eps)
+        self.post_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
 
-    def forward(self,pixel_value: torch.Tensor) -> torch.Tensor:
+    def forward(self, pixel_value: torch.Tensor) -> torch.Tensor:
         # pixel_values : [Batch_Size, Channels,H,W] --> [batch_size,num_patches,embed_Dim]
         hidden_states = self.embeddings(pixel_value)
-        last_hidden_state = self.encoder(inputs_embeds = hidden_states)
+        last_hidden_state = self.encoder(inputs_embeds=hidden_states)
         last_hidden_state = self.post_layernorm(last_hidden_state)
         return last_hidden_state
-    
+
+
 class SiglipVisionModel(nn.Module):
-    def __init__(self,config: SiglipVisionConfig):
+    def __init__(self, config: SiglipVisionConfig):
         super.__init__()
         self.config = config
         self.vision_model = SiglipVisionTransformer(config)
 
-    def forward(self,pixel_value) -> Tuple:
+    def forward(self, pixel_value) -> Tuple:
         # from batch size, channels, height, width --> batch size, num patches, embed dimension
-        return self.vision_model(pixel_value= pixel_value)
-    
-
-
-
-
+        return self.vision_model(pixel_value=pixel_value)
